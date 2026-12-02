@@ -203,54 +203,13 @@ function normalizeHexColor(input) {
     return hex.toLowerCase();
 }
 
-function hexToRgb(hex) {
-    const normalizedHex = normalizeHexColor(hex);
-    if (!normalizedHex) return null;
-    return {
-        r: parseInt(normalizedHex.slice(1, 3), 16),
-        g: parseInt(normalizedHex.slice(3, 5), 16),
-        b: parseInt(normalizedHex.slice(5, 7), 16),
-    };
-}
-
 function pickRandomPreset() {
     return ACCENT_PRESETS[Math.floor(Math.random() * ACCENT_PRESETS.length)];
 }
 
 function applyAccentVars(color) {
-    if (color === THEME_COLOR_RAINBOW) {
-        color = pickRandomPreset();
-    }
-    const normalizedColor = normalizeHexColor(color);
-    if (!normalizedColor) return false;
-    const rgb = hexToRgb(normalizedColor);
-    if (!rgb) return false;
-
-    const rootStyle = document.documentElement.style;
-    rootStyle.setProperty("--primary", normalizedColor);
-    rootStyle.setProperty("--primary-rgb", `${rgb.r}, ${rgb.g}, ${rgb.b}`);
-    rootStyle.setProperty("--primary-2", blendColor(normalizedColor, "#ffffff", 0.28));
-    ensureThemeColorMeta(normalizedColor);
-    return true;
-}
-
-function blendColor(sourceHex, targetHex, ratio) {
-    const a = hexToRgb(sourceHex);
-    const b = hexToRgb(targetHex);
-    if (!a || !b) return sourceHex;
-    const mix = (x, y) => Math.round(x + (y - x) * ratio).toString(16).padStart(2, "0");
-    return `#${mix(a.r, b.r)}${mix(a.g, b.g)}${mix(a.b, b.b)}`;
-}
-
-function ensureThemeColorMeta(color) {
-    if (!color) return;
-    let meta = document.querySelector("meta[name='theme-color']");
-    if (!meta) {
-        meta = document.createElement("meta");
-        meta.setAttribute("name", "theme-color");
-        document.head?.appendChild(meta);
-    }
-    meta.setAttribute("content", color);
+    const resolved = color === THEME_COLOR_RAINBOW ? pickRandomPreset() : color;
+    return window.__failsafeThemeApplyAccent?.(resolved) ?? false;
 }
 
 function updateAccentControls(color) {
@@ -603,15 +562,25 @@ function ensureBranding() {
 }
 
 function ensureSidebar() {
+    const chip = "M8 3v3m8-3v3M3 8h3m-3 8h3m12-8h3m-3 8h3M8 18v3m8-3v3M6 7a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1Z";
+    const drive = "M5 10 7 5h10l2 5m-14 0h14a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1Zm2 4h2m3 0h5";
+    const navIcons = {
+        settings: "M4 7h16M4 12h16M4 17h16M8 4v6m8-1v6m-6-1v6",
+        firmware: chip, bl2: chip, uboot: chip, fip: chip,
+        chainloader: "M4 7h11m-4-4 4 4-4 4m9 6H9m4-4-4 4 4 4",
+        ubi: drive, gpt: drive, flash: drive, simg: drive,
+        env: "M7 4h10a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Zm2 5h6m-6 3h6m-6 3h4",
+        console: "m5 6 5 6-5 6m8 0h6",
+        initramfs: "M5 5h14v14H5zM10 9l5 3-5 3Z",
+        reboot: "M12 3v9m5-7a8 8 0 1 1-10 0",
+    };
     const createNavLink = (path, i18nKey, navId) => {
         const link = document.createElement("a");
         link.className = "nav-link";
         link.href = path;
         link.setAttribute("data-nav-id", navId);
 
-        const iconSpan = document.createElement("span");
-        iconSpan.className = "dot";
-        link.appendChild(iconSpan);
+        link.innerHTML = `<svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${navIcons[navId]}"></path></svg>`;
 
         const labelSpan = document.createElement("span");
         labelSpan.setAttribute("data-i18n", i18nKey);
@@ -622,7 +591,10 @@ function ensureSidebar() {
         let normalizedPath = path;
         if (normalizedPath !== "/" && normalizedPath.charAt(0) !== "/") normalizedPath = "/" + normalizedPath;
         const isActive = normalizedPath === currentPath || (normalizedPath === "/" && (currentPath === "/" || currentPath === "/index.html"));
-        if (isActive) link.classList.add("active");
+        if (isActive) {
+            link.classList.add("active");
+            link.setAttribute("aria-current", "page");
+        }
         return link;
     };
 
@@ -679,7 +651,8 @@ function ensureSidebar() {
 
     const languageRow = document.createElement("div");
     languageRow.className = "control-row";
-    const languageLabel = document.createElement("div");
+    const languageLabel = document.createElement("label");
+    languageLabel.htmlFor = "lang_select";
     languageLabel.setAttribute("data-i18n", "control.language");
     languageLabel.textContent = t("control.language");
     languageRow.appendChild(languageLabel);
@@ -706,7 +679,8 @@ function ensureSidebar() {
 
     const themeRow = document.createElement("div");
     themeRow.className = "control-row";
-    const themeLabel = document.createElement("div");
+    const themeLabel = document.createElement("label");
+    themeLabel.htmlFor = "theme_select";
     themeLabel.setAttribute("data-i18n", "control.theme");
     themeLabel.textContent = t("control.theme");
     themeRow.appendChild(themeLabel);
@@ -736,7 +710,7 @@ function ensureSidebar() {
     sidebar.appendChild(controlsContainer);
 
     // Navigation
-    const navContainer = document.createElement("div");
+    const navContainer = document.createElement("nav");
     navContainer.className = "nav";
 
     // Settings (placed before Basic section)
@@ -1680,7 +1654,7 @@ function renderSysInfoAtf(extra) {
     const button = document.createElement("button");
     /* type=button: the sysinfo block lives inside the upload <form>. */
     button.type = "button";
-    button.className = "button button-sm";
+    button.className = "button button-secondary button-sm";
     button.textContent = t("sysinfo.atf.fetch", "Fetch");
     row.appendChild(button);
 

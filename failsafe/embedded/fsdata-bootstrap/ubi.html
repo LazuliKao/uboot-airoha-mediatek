@@ -35,7 +35,7 @@
 							<span data-i18n="ubi.loading">Loading...</span>
 						</div>
 						<div class="form-actions">
-							<button type="button" id="btn_refresh" class="button" data-i18n="ubi.btn.refresh">Refresh</button>
+							<button type="button" id="btn_refresh" class="button button-secondary" data-i18n="ubi.btn.refresh">Refresh</button>
 						</div>
 					</section>
 
@@ -51,7 +51,7 @@
 						</div>
 						<div class="form-actions">
 							<button type="button" id="btn_attach" class="button" data-i18n="ubi.btn.attach">Attach</button>
-							<button type="button" id="btn_detach" class="button button-danger" data-i18n="ubi.btn.detach">Detach</button>
+							<button type="button" id="btn_detach" class="button button-secondary button-danger" data-i18n="ubi.btn.detach">Detach</button>
 						</div>
 					</section>
 
@@ -66,15 +66,15 @@
 					</section>
 
 					<section class="settings-section">
-						<h2 class="settings-heading" data-i18n="ubi.volumes.title">UBI Volumes</h2>
-						<div id="ubi_volume_list" class="table-wrap">
+						<h2 id="ubi_volumes_heading" class="settings-heading" data-i18n="ubi.volumes.title">UBI Volumes</h2>
+						<div id="ubi_volume_list" class="table-wrap" role="region" aria-labelledby="ubi_volumes_heading" tabindex="0">
 							<table class="data-table">
 								<thead>
 									<tr>
 										<th data-i18n="ubi.col.id">ID</th>
 										<th data-i18n="ubi.col.name">Name</th>
-										<th data-i18n="ubi.col.size">Size</th>
-										<th data-i18n="ubi.col.used">Used</th>
+										<th class="col-size" data-i18n="ubi.col.size">Size</th>
+										<th class="col-size" data-i18n="ubi.col.used">Used</th>
 										<th data-i18n="ubi.col.type">Type</th>
 										<th data-i18n="ubi.col.status">Status</th>
 										<th data-i18n="ubi.col.crc">CRC Check</th>

@@ -24,7 +24,7 @@
 							<line x1="12" y1="19" x2="20" y2="19"></line>
 						</svg>
 					</div>
-					<h1 data-i18n="console.title">WEB CONSOLE</h1>
+					<h1 data-i18n="console.title">Web Console</h1>
 					<p id="hint" data-i18n-html="console.hint">
 						Run <strong>U-Boot commands</strong> directly in your browser.
 					</p>
@@ -32,16 +32,16 @@
 				<div class="card-main">
 					<div class="console-card">
 						<div class="env-toolbar">
-							<a id="console_status" class="console-status"></a>
+							<span id="console_status" class="console-status" role="status"></span>
 						</div>
 
-						<div id="console_out" class="console-output" aria-label="console output"></div>
+						<div id="console_out" class="console-output" role="region" aria-label="console output" tabindex="0"></div>
 
 						<div class="console-toolbar">
 							<input id="console_token" class="console-token" type="password" autocomplete="off"
 								data-i18n-attr="placeholder:console.placeholder.token"
 								placeholder="token (optional)" aria-label="token">
-							<button type="button" class="button button-warn" onclick="consoleClear()" data-i18n="console.clear">Clear</button>
+							<button type="button" class="button button-secondary" onclick="consoleClear()" data-i18n="console.clear">Clear</button>
 						</div>
 
 						<div class="console-input-row">

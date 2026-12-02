@@ -152,8 +152,9 @@ function consoleInit() {
      *  never silently disappears.
      */
     const ansiTerm = (function () {
-        const DEFAULT_FG = "#d6deea";
-        const DEFAULT_BG = "#0a0f1a";
+        // Match the base colors of .console-output for reverse-video cells.
+        const DEFAULT_FG = "#e5e5e5";
+        const DEFAULT_BG = "#1c1c1c";
 
         const FG_COLORS = {
             30: "#1a1a1a", 31: "#ef4444", 32: "#22c55e", 33: "#eab308",
@@ -193,9 +194,8 @@ function consoleInit() {
             /*
              * Blank cells carry `fg: null` / `bg: null` (i.e. "inherit").
              * They must NOT paint an opaque default background, otherwise
-             * every row becomes a solid band that covers the console's
-             * overall background gradient (see renderRow — a null bg is
-             * simply omitted from the inline style).
+             * every row becomes an opaque band (see renderRow — a null
+             * bg is simply omitted from the inline style).
              */
             const row = new Array(width);
             for (let i = 0; i < width; i++) row[i] = makeCell(null, null, false, false);

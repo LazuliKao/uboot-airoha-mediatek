@@ -154,8 +154,6 @@
             selectedIndex = Math.max(0, Array.from(select.options)
                 .findIndex((option) => option.value === ""));
 
-        group.dataset.value = select.value;
-        group.style.setProperty("--switch-index", String(selectedIndex));
         options.forEach((option, index) => {
             const selected = index === selectedIndex;
             option.setAttribute("aria-checked", String(selected));

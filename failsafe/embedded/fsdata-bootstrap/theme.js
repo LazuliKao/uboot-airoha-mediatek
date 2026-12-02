@@ -61,11 +61,47 @@
         };
     };
 
-    const blendToWhite = (hex, t) => {
-        const a = hexToRgb(hex);
-        if (!a) return hex;
-        const mix = (c) => Math.round(c + (255 - c) * t).toString(16).padStart(2, "0");
-        return `#${mix(a.r)}${mix(a.g)}${mix(a.b)}`;
+    const mixRgb = (rgb, target, amount) => rgb.map((c) => Math.round(c + (target - c) * amount));
+    const rgbCss = (rgb) => `rgb(${rgb.join(", ")})`;
+    const luminance = (rgb) => {
+        const [r, g, b] = rgb.map((c) => {
+            const s = c / 255;
+            return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+        });
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    };
+
+    const fitLuminance = (rgb, target, limit, isTooClose) => {
+        if (!isTooClose(luminance(rgb), limit)) return rgb;
+        let low = 0;
+        let high = 1;
+        for (let i = 0; i < 9; i++) {
+            const midpoint = (low + high) / 2;
+            if (isTooClose(luminance(mixRgb(rgb, target, midpoint)), limit)) low = midpoint;
+            else high = midpoint;
+        }
+        return mixRgb(rgb, target, high);
+    };
+
+    const applyAccent = (root, color) => {
+        const accent = normalizeHex(color);
+        if (!accent) return false;
+        const { r, g, b } = hexToRgb(accent);
+        const rgb = [r, g, b];
+        const darker = (value, limit) => value > limit;
+        const lighter = (value, limit) => value < limit;
+        // Keep brand ink readable on neutral surfaces and white labels on brand fills.
+        const lightInk = fitLuminance(rgb, 0, 0.15, darker);
+        const darkInk = fitLuminance(rgb, 255, 0.32, lighter);
+        const darkFill = fitLuminance(mixRgb(rgb, 0, 0.35), 0, 1.05 / 4.5 - 0.05, darker);
+        root.style.setProperty("--primary", accent);
+        root.style.setProperty("--primary-rgb", rgb.join(", "));
+        root.style.setProperty("--primary-2", rgbCss(mixRgb(rgb, 255, 0.28)));
+        root.style.setProperty("--custom-accent-light", rgbCss(lightInk));
+        root.style.setProperty("--custom-accent-dark", rgbCss(darkInk));
+        root.style.setProperty("--custom-fill-dark", rgbCss(darkFill));
+        window.__failsafeThemeAccent = accent;
+        return true;
     };
 
     const readStorage = (key) => {
@@ -84,22 +120,16 @@
         meta.setAttribute("content", color);
     };
 
-    const getCachedAccent = () => normalizeHex(readStorage(STORAGE_KEYS.accent));
-
     const normalizeDarkVariant = (input) => {
         if (input == null) return "";
         const s = String(input).trim().toLowerCase();
         return s === "amoled" ? "amoled" : "";
     };
 
-    /* The chrome bar color the OS reads from <meta name="theme-color">.
-     * Picked from accent first, then per-variant fallback. AMOLED gets pure
-     * black so the system UI blends with the page edge on OLED screens. */
+    /* Match the page surface rather than tinting the browser chrome. */
     const resolveMetaColor = (resolved, variant) => {
-        const accent = getCachedAccent();
-        if (accent) return accent;
-        if (resolved !== "dark") return "#eef2f8";
-        return variant === "amoled" ? "#000000" : "#070b16";
+        if (resolved !== "dark") return "#fafafa";
+        return variant === "amoled" ? "#000000" : "#1a1a1a";
     };
 
     /* ── Theme transition animation ──────────────────────────── */
@@ -138,15 +168,6 @@
             }).observe(root, { attributes: true, attributeFilter: ["data-theme"] });
         } catch { /* MutationObserver unavailable */ }
 
-        try {
-            const mq = window.matchMedia("(prefers-color-scheme: dark)");
-            const onChange = () => {
-                if (root.getAttribute("data-theme-auto") === "1") {
-                    applyThemeMode(root, "auto", false);
-                }
-            };
-            mq.addEventListener?.("change", onChange) ?? mq.addListener?.(onChange);
-        } catch { /* matchMedia unavailable */ }
     };
 
     /* ── Theme mode application ──────────────────────────────── */
@@ -239,6 +260,17 @@
         /* apply cached theme mode (silent — no transition on load) */
         applyThemeMode(root, cachedTheme ?? "auto", true);
 
+        try {
+            const mq = window.matchMedia("(prefers-color-scheme: dark)");
+            const onChange = () => {
+                if (root.getAttribute("data-theme-auto") === "1") {
+                    applyThemeMode(root, "auto", false);
+                }
+            };
+            if (mq.addEventListener) mq.addEventListener("change", onChange);
+            else mq.addListener?.(onChange);
+        } catch { /* matchMedia unavailable */ }
+
         /* expose for main.js */
         window.__failsafeThemeApplyMode = (mode, opts) => {
             applyThemeMode(root, mode, !!opts?.silent);
@@ -247,20 +279,11 @@
             applyDarkVariant(root, variant, !!opts?.silent);
         };
 
-        /* apply cached accent color */
+        window.__failsafeThemeApplyAccent = (color) => applyAccent(root, color);
         const resolvedAccent = (cachedAccent === THEME_COLOR_RAINBOW)
             ? ACCENT_PRESETS[Math.floor(Math.random() * ACCENT_PRESETS.length)]
             : cachedAccent;
-        const accent = normalizeHex(resolvedAccent);
-        const rgb = accent ? hexToRgb(accent) : null;
-        if (accent && rgb) {
-            root.style.setProperty("--primary", accent);
-            root.style.setProperty("--primary-rgb", `${rgb.r}, ${rgb.g}, ${rgb.b}`);
-            root.style.setProperty("--primary-2", blendToWhite(accent, 0.28));
-            applyThemeColorMeta(accent);
-            /* expose resolved accent for main.js so it can update controls */
-            window.__failsafeThemeAccent = accent;
-        }
+        applyAccent(root, resolvedAccent);
 
         /* re-evaluate reduced motion if OS preference changes post-load */
         mqReducedMotion?.addEventListener?.("change", (e) => {

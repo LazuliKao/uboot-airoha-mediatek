@@ -80,11 +80,11 @@
         var html = '';
         for (var i = 0; i < volumes.length; i++) {
             var vol = volumes[i];
-            var statusClass = vol.corrupted ? "red" : "";
+            var statusClass = vol.corrupted ? "is-danger" : (vol.upd_marker ? "is-warning" : "is-success");
             var statusText = vol.corrupted ? t("ubi.status.corrupted") :
                             (vol.upd_marker ? t("ubi.status.updating") : t("ubi.status.ok"));
             var crcText = vol.skip_check ? t("ubi.status.crc_skip") : t("ubi.status.crc_check");
-            var crcClass = vol.skip_check ? "red" : "";
+            var crcClass = vol.skip_check ? "ubi-status-badge is-warning" : "ubi-crc-status";
 
             html += '<tr>';
             html += '<td class="col-num">' + vol.id + '</td>';
@@ -92,15 +92,15 @@
             html += '<td class="col-size">' + bytesToHuman(vol.size) + '</td>';
             html += '<td class="col-size">' + bytesToHuman(vol.used_bytes) + '</td>';
             html += '<td>' + t("ubi.type." + vol.type) + '</td>';
-            html += '<td class="' + statusClass + '">' + statusText + '</td>';
-            html += '<td class="' + crcClass + '">' + crcText + ' <button class="button button-sm" onclick="ubiToggleSkipCheck(\'' + escapeHtml(vol.name) + '\',' + (vol.skip_check ? "true" : "false") + ')">' + (vol.skip_check ? t("ubi.btn.crc_enable") : t("ubi.btn.crc_disable")) + '</button></td>';
-            html += '<td>';
-            html += '<button class="button button-sm" onclick="ubiCheckVol(\'' + escapeHtml(vol.name) + '\')">' + t("ubi.btn.check") + '</button> ';
-            html += '<button class="button button-sm" onclick="ubiWriteVol(\'' + escapeHtml(vol.name) + '\')">' + t("ubi.btn.write") + '</button> ';
-            html += '<button class="button button-sm" onclick="ubiBackupVol(\'' + escapeHtml(vol.name) + '\')">' + t("ubi.btn.backup") + '</button> ';
-            html += '<button class="button button-sm" onclick="ubiRenameVol(\'' + escapeHtml(vol.name) + '\')">' + t("ubi.btn.rename") + '</button> ';
-            html += '<button class="button button-danger button-sm" onclick="ubiRemoveVol(\'' + escapeHtml(vol.name) + '\')">' + t("ubi.btn.remove") + '</button>';
-            html += '</td>';
+            html += '<td><span class="ubi-status-badge ' + statusClass + '">' + statusText + '</span></td>';
+            html += '<td><div class="ubi-crc"><span class="' + crcClass + '">' + crcText + '</span><button class="button button-secondary button-sm" onclick="ubiToggleSkipCheck(\'' + escapeHtml(vol.name) + '\',' + (vol.skip_check ? "true" : "false") + ')">' + (vol.skip_check ? t("ubi.btn.crc_enable") : t("ubi.btn.crc_disable")) + '</button></div></td>';
+            html += '<td><div class="ubi-row-actions">';
+            html += '<button class="button button-secondary button-sm" onclick="ubiCheckVol(\'' + escapeHtml(vol.name) + '\')">' + t("ubi.btn.check") + '</button>';
+            html += '<button class="button button-secondary button-sm" onclick="ubiWriteVol(\'' + escapeHtml(vol.name) + '\')">' + t("ubi.btn.write") + '</button>';
+            html += '<button class="button button-secondary button-sm" onclick="ubiBackupVol(\'' + escapeHtml(vol.name) + '\')">' + t("ubi.btn.backup") + '</button>';
+            html += '<button class="button button-secondary button-sm" onclick="ubiRenameVol(\'' + escapeHtml(vol.name) + '\')">' + t("ubi.btn.rename") + '</button>';
+            html += '<button class="button button-secondary button-danger button-sm" onclick="ubiRemoveVol(\'' + escapeHtml(vol.name) + '\')">' + t("ubi.btn.remove") + '</button>';
+            html += '</div></td>';
             html += '</tr>';
         }
         tbody.innerHTML = html;
