@@ -157,6 +157,7 @@ __pycache__
 bootext.ram
 output
 flash_table_gen
+/tools/build_airoha/source/*/ubi-layout
 
 # Reference
 ref
