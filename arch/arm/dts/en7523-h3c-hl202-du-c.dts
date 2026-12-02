@@ -39,9 +39,14 @@
 	leds {
 		compatible = "gpio-leds";
 
-		led-power {
-			label = "blue:power";
-			gpios = <&pinctrl 27 GPIO_ACTIVE_LOW>;
+		led-status-green {
+			label = "green:status";
+			gpios = <&pinctrl 6 GPIO_ACTIVE_LOW>;
+		};
+
+		led-status-red {
+			label = "red:status";
+			gpios = <&pinctrl 10 GPIO_ACTIVE_LOW>;
 		};
 	};
 };
