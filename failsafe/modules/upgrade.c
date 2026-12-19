@@ -502,6 +502,9 @@ void reboot_handler(enum httpd_uri_handler_status status,
 	if (status == HTTP_CB_NEW) {
 		st = calloc(1, sizeof(*st));
 		if (!st) {
+			failsafe_log(FAILSAFE_LOG_ERROR, "upgrade",
+				     "reboot.alloc_failed",
+				     "Could not allocate reboot session");
 			response->info.code = 500;
 			return;
 		}
@@ -524,8 +527,12 @@ void reboot_handler(enum httpd_uri_handler_status status,
 		 * after the poll loop has exited and the network has been
 		 * halted, i.e. safely outside the TCP callback chain.
 		 */
-		if (reboot_session_take(response))
+		if (reboot_session_take(response)) {
 			reboot_pending = true;
+			failsafe_log(FAILSAFE_LOG_INFO, "upgrade",
+				     "reboot.requested",
+				     "Reboot requested from failsafe");
+		}
 	}
 }
 
@@ -542,6 +549,10 @@ void reboot_failsafe_handler(enum httpd_uri_handler_status status,
 			ret = env_save();
 
 		if (ret) {
+			failsafe_log(FAILSAFE_LOG_ERROR, "upgrade",
+				     "failsafe.flag_failed",
+				     "Could not save failsafe boot flag (code %d)",
+				     ret);
 			response->status = HTTP_RESP_STD;
 			response->data = "failsafe env set failed";
 			response->size = strlen(response->data);
@@ -553,10 +564,16 @@ void reboot_failsafe_handler(enum httpd_uri_handler_status status,
 
 		st = calloc(1, sizeof(*st));
 		if (!st) {
+			failsafe_log(FAILSAFE_LOG_ERROR, "upgrade",
+				     "failsafe.alloc_failed",
+				     "Failsafe boot flag set but reboot session allocation failed");
 			response->info.code = 500;
 			return;
 		}
 
+		failsafe_log(FAILSAFE_LOG_SUCCESS, "upgrade",
+			     "failsafe.flag_set",
+			     "Failsafe boot flag saved");
 		st->do_reboot = true;
 		response->session_data = st;
 		response->status = HTTP_RESP_STD;
@@ -569,8 +586,12 @@ void reboot_failsafe_handler(enum httpd_uri_handler_status status,
 	}
 
 	if (status == HTTP_CB_CLOSED) {
-		if (reboot_session_take(response))
+		if (reboot_session_take(response)) {
 			reboot_pending = true;
+			failsafe_log(FAILSAFE_LOG_INFO, "upgrade",
+				     "failsafe.reboot",
+				     "Reboot to failsafe requested");
+		}
 	}
 }
 
@@ -583,6 +604,9 @@ void boot_system_handler(enum httpd_uri_handler_status status,
 	if (status == HTTP_CB_NEW) {
 		st = calloc(1, sizeof(*st));
 		if (!st) {
+			failsafe_log(FAILSAFE_LOG_ERROR, "upgrade",
+				     "boot.alloc_failed",
+				     "Could not allocate system boot session");
 			response->info.code = 500;
 			return;
 		}
@@ -607,8 +631,12 @@ void boot_system_handler(enum httpd_uri_handler_status status,
 	}
 
 	if (status == HTTP_CB_CLOSED) {
-		if (reboot_session_take(response))
+		if (reboot_session_take(response)) {
 			boot_system_pending = true;
+			failsafe_log(FAILSAFE_LOG_INFO, "upgrade",
+				     "boot.requested",
+				     "Boot of installed system requested");
+		}
 	}
 }
 

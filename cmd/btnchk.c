@@ -235,7 +235,8 @@ static int btnchk_show_help(void)
 	printf("Environment variables:\n");
 	printf("  btnchk_key   Comma-separated button labels (button uclass labels).\n");
 	printf("              Example: setenv btnchk_key 'wps,wps1'\n");
-	printf("              Default: wps,mesh,wps1,wps2,wpsx\n");
+	printf("              Default: reset,wps,mesh\n");
+	printf("              'none' disables button checking (btnchk_gpio still applies).\n");
 	printf("\n");
 	printf("  btnchk_gpio  Comma-separated GPIO names resolved by dm_gpio_lookup_name().\n");
 	printf("              Supports optional prefixes: gpio / pio\n");
@@ -328,13 +329,19 @@ static int do_btnchk(struct cmd_tbl *cmdtp, int flag, int argc,
 	gpio_power_clr();
 
 	/*
-	 * Default to WPS-family buttons.  The reset key is deliberately
-	 * excluded: on Airoha platforms it is claimed by the BootROM
-	 * emergency upgrade flow, so it must not trigger the failsafe.
+	 * Unset/empty means "use the device default"; an explicit "none"
+	 * disables button uclass checking.  btnchk_gpio is independent and is
+	 * still processed when buttons are disabled.
 	 */
 	key_env = env_get("btnchk_key");
-	if (!key_env)
-		key_env = "wps,mesh,wps1,wps2,wpsx";
+	if (!key_env || !*key_env) {
+		key_env = "reset,wps,mesh";
+	} else {
+		strncpy(key_buf, key_env, sizeof(key_buf) - 1);
+		key_buf[sizeof(key_buf) - 1] = '\0';
+		if (!strcasecmp(trim_spaces(key_buf), "none"))
+			key_env = NULL;
+	}
 
 	gpio_label = env_get("btnchk_gpio");
 
@@ -372,13 +379,14 @@ static int do_btnchk(struct cmd_tbl *cmdtp, int flag, int argc,
 	}
 
 	/*
-	 * No implicit reset fallback: the reset key is reserved for the
-	 * Airoha BootROM emergency upgrade and must never trigger the
-	 * failsafe.  If no key was resolved, fail instead of falling
-	 * back to reset.
+	 * No implicit fallback beyond the default above.  With btnchk_key=none
+	 * and no GPIO configured there is simply nothing to watch.
 	 */
 	if (key_count == 0) {
-		printf("No valid btnchk_key/btnchk_gpio found\n");
+		if (!key_env && (!gpio_label || !*gpio_label))
+			printf("btnchk: disabled (btnchk_key=none, no btnchk_gpio)\n");
+		else
+			printf("No valid btnchk_key/btnchk_gpio found\n");
 		return CMD_RET_FAILURE;
 	}
 
@@ -490,6 +498,7 @@ U_BOOT_CMD(
 	"Button check",
 	"[help|-h|--help]\n"
 	"    - check button/GPIO press state\n"
-	"      env btnchk_key : comma-separated button labels, default wps,mesh,wps1,wps2,wpsx\n"
+	"      env btnchk_key : comma-separated button labels, default reset,wps,mesh,\n"
+	"                       'none' disables button labels\n"
 	"      env btnchk_gpio: comma-separated GPIO names for direct GPIO check"
 );

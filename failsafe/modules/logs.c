@@ -22,11 +22,11 @@
 #include <failsafe/helpers.h>
 
 #define FAILSAFE_LOG_CAPACITY		64
-#define FAILSAFE_LOG_MESSAGE_SIZE	160
+#define FAILSAFE_LOG_MESSAGE_SIZE	288
 #define FAILSAFE_LOG_MODULE_SIZE	16
 #define FAILSAFE_LOG_EVENT_SIZE		24
 #define FAILSAFE_LOG_API_LIMIT		24
-#define FAILSAFE_LOG_JSON_SIZE		(40 * 1024)
+#define FAILSAFE_LOG_JSON_SIZE		(48 * 1024)
 
 struct failsafe_log_entry {
 	u32 sequence;
@@ -253,6 +253,8 @@ static void failsafe_logs_clear_handler(enum httpd_uri_handler_status status,
 
 	failsafe_log_next = 0;
 	failsafe_log_count = 0;
+	failsafe_log(FAILSAFE_LOG_INFO, "logs", "events.cleared",
+		     "Event log cleared");
 	failsafe_http_reply_json(response, 200, "{\"ok\":true}");
 }
 
