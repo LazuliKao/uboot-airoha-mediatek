@@ -3309,6 +3309,15 @@ config CMD_UBI_RENAME
 	  Enable a "ubi" command to rename ubi volume:
 	  ubi rename <oldname> <newname>
 
+config CMD_UBI_INSTALL_GUARD
+	bool "Guard UBI volumes during OEM installation"
+	depends on CMD_UBI
+	help
+	  If an oem-install volume is present, block ordinary boot reads of
+	  fit and changes to fit, fip and rootfs_data through U-Boot's UBI
+	  command helpers. This is an installation recovery aid, not protection
+	  against raw MTD access or explicit advanced recovery operations.
+
 config CMD_UBIFS
 	bool "Enable UBIFS - Unsorted block images filesystem commands"
 	depends on CMD_UBI

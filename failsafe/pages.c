@@ -61,6 +61,10 @@ static const struct failsafe_page failsafe_pages[] = {
 	{ "fail",	"/fail.html",		NULL, NULL },
 	{ "initramfs",	"/initramfs.html",	NULL, NULL },
 	{ "reboot",	"/reboot.html",		NULL, NULL },
+#if IS_ENABLED(CONFIG_CMD_UBI_INSTALL_GUARD)
+	/* GET and POST share a custom handler registered by the upgrade module. */
+	{ "hl202-oem",	NULL,			NULL, NULL },
+#endif
 
 	/* No page of its own: the index page fetches it (see main.js) */
 #if IS_ENABLED(CONFIG_WEBUI_FAILSAFE_ADVANCED)

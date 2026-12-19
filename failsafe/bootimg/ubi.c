@@ -122,6 +122,9 @@ int failsafe_ubi_write(const char *name, const void *data, size_t size)
 	if (ret) {
 		return failsafe_error(-EIO, "cannot attach UBI (ret=%d)", ret);
 	}
+	ret = ubi_install_guard(name);
+	if (ret)
+		return failsafe_error(ret, "OEM installation incomplete; refusing '%s' upgrade", name);
 
 	/*
 	 * "fit" shares the UBI device with the OpenWrt overlay volume,

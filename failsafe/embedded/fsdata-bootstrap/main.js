@@ -566,7 +566,7 @@ function ensureSidebar() {
     const drive = "M5 10 7 5h10l2 5m-14 0h14a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1Zm2 4h2m3 0h5";
     const navIcons = {
         settings: "M4 7h16M4 12h16M4 17h16M8 4v6m8-1v6m-6-1v6",
-        firmware: chip, bl2: chip, uboot: chip, fip: chip,
+        firmware: chip, bl2: chip, uboot: chip, fip: chip, "hl202-oem": chip,
         chainloader: "M4 7h11m-4-4 4 4-4 4m9 6H9m4-4-4 4 4 4",
         ubi: drive, gpt: drive, flash: drive, simg: drive,
         env: "M7 4h10a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Zm2 5h6m-6 3h6m-6 3h4",
@@ -727,6 +727,10 @@ function ensureSidebar() {
     basicTitle.textContent = t("nav.basic");
     basicSection.appendChild(basicTitle);
     basicSection.appendChild(createNavLink("/", "nav.firmware", "firmware"));
+    const oemLink = createNavLink("/hl202-oem", "nav.hl202_oem", "hl202-oem");
+    oemLink.querySelector("span").setAttribute("data-i18n-fallback", "HL202 OEM installation");
+    oemLink.style.display = "none";
+    basicSection.appendChild(oemLink);
     const ubootLink = createNavLink("/uboot.html", "nav.uboot", "uboot");
     ubootLink.style.display = "none";
     basicSection.appendChild(ubootLink);
@@ -1266,6 +1270,201 @@ function ajax(request) {
     xhr.send(request.data);
 }
 
+function translateHl202Message(raw) {
+    const map = {
+        "OEM installed. The existing boot target is unchanged.": "hl202_oem.msg_installed",
+        "OEM firmware updated. Saved OEM data and OpenWrt are preserved.": "hl202_oem.msg_updated",
+        "OEM is already installed": "hl202_oem.msg_already_installed",
+        "Insufficient UBI space or volume slots": "hl202_oem.msg_nospc",
+        "Insufficient UBI space for updated OEM FIT": "hl202_oem.msg_update_nospc",
+        "Invalid HL202 OEM installation FIT": "hl202_oem.msg_invalid_fit",
+        "OEM installation failed; check serial log and retry with the same FIT": "hl202_oem.msg_install_fail",
+        "OEM update failed; check serial log": "hl202_oem.msg_update_fail",
+        "Failed to remove OEM volumes": "hl202_oem.msg_remove_err",
+        "OEM firmware is not ready": "hl202_boot.msg_not_ready",
+        "Failed to save U-Boot environment": "hl202_boot.msg_save_err",
+    };
+    const key = raw ? map[raw.trim()] : null;
+    return key ? t(key, raw) : raw;
+}
+
+function submitHl202Oem(form, isUpdate) {
+    const button = form.querySelector("button[type=submit]");
+    const status = document.getElementById("oem_status");
+    const pending = t("hl202_oem.pending", "Uploading and installing… Do not power off.");
+    const finish = (text) => {
+        status.textContent = translateHl202Message(text);
+        button.disabled = false;
+        refreshHl202BootState();
+    };
+    const fd = new FormData(form);
+    if (isUpdate) fd.append("update", "1");
+    button.disabled = true;
+    status.hidden = false;
+    status.textContent = pending;
+    const pollStatus = (attempt) => {
+        ajax({
+            url: "/hl202-oem-status",
+            timeout: 2000,
+            done: (raw) => {
+                try {
+                    const info = JSON.parse(raw);
+                    if (info && info.done && info.message) {
+                        finish(info.message);
+                        return;
+                    }
+                } catch (e) {}
+                if (attempt < 20)
+                    setTimeout(() => pollStatus(attempt + 1), 1500);
+                else
+                    finish(t("hl202_oem.no_response",
+                        "No response from the device. Check the serial console before retrying."));
+            },
+            fail: () => {
+                if (attempt < 20)
+                    setTimeout(() => pollStatus(attempt + 1), 1500);
+                else
+                    finish(t("hl202_oem.no_response",
+                        "No response from the device. Check the serial console before retrying."));
+            },
+        });
+    };
+    ajax({
+        url: form.getAttribute("action"),
+        data: fd,
+        progress: (event) => {
+            if (event.lengthComputable && event.loaded < event.total)
+                status.textContent = `${pending} (${Math.floor(100 * event.loaded / event.total)}%)`;
+            else
+                status.textContent = pending;
+        },
+        done: finish,
+        fail: (xhr) => {
+            if (xhr.status === 409 && !isUpdate &&
+                xhr.responseText && xhr.responseText.indexOf("already installed") !== -1 &&
+                confirm(t("hl202_oem.update_confirm",
+                    "OEM firmware is already installed. Update the OEM system image (oem-fit) only?\n\n• OpenWrt system and saved settings will NOT be cleared\n• Saved OEM settings (oem-data) will NOT be cleared\n• Do not power off during update; power loss may corrupt the OEM image (OpenWrt stays intact and you can re-upload to recover)."))) {
+                submitHl202Oem(form, true);
+                return;
+            }
+            if (xhr.responseText)
+                finish(xhr.responseText);
+            else
+                setTimeout(() => pollStatus(0), 1500);
+        },
+    });
+}
+
+function installHl202Oem(event) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const button = form.querySelector("button[type=submit]");
+    if (button.disabled) return;
+    submitHl202Oem(form, false);
+}
+
+function renderHl202BootState(state) {
+    const summary = document.getElementById("hl202_boot_summary");
+    const warn = document.getElementById("hl202_boot_warn");
+    const onceOem = document.getElementById("boot_once_oem");
+    const defOem = document.getElementById("boot_def_oem");
+    const rmBtn = document.getElementById("oem_remove_btn");
+    if (!summary || !state) return;
+
+    const label = (v) => v === "oem" ? "OEM" : "OpenWrt";
+    const defText = `${t("hl202_boot.current_default", "Current default")}: ${label(state.default)}`;
+    const onceText = state.once
+        ? `${t("hl202_boot.pending_once", "Pending next boot")}: ${label(state.once)}`
+        : `${t("hl202_boot.pending_once", "Pending next boot")}: ${t("hl202_boot.none", "None")}`;
+    summary.textContent = `${defText} · ${onceText}`;
+    if (onceOem) onceOem.disabled = !state.oem_ready;
+    if (defOem) defOem.disabled = !state.oem_ready;
+    if (rmBtn) rmBtn.disabled = !state.has_oem;
+    if (warn) {
+        warn.hidden = !state.custom_bootcmd;
+        warn.textContent = state.custom_bootcmd
+            ? t("hl202_boot.custom_warn", "Custom bootcmd detected in saved environment; automatic migration did not overwrite it.")
+            : "";
+    }
+}
+
+function refreshHl202BootState() {
+    ajax({
+        url: "/hl202-boot-state",
+        done: (raw) => {
+            try {
+                renderHl202BootState(JSON.parse(raw));
+            } catch (e) {}
+        },
+    });
+}
+
+function selectHl202Boot(mode, target) {
+    const status = document.getElementById("hl202_boot_status");
+    const rebootBtn = document.getElementById("hl202_reboot_btn");
+    const fd = new FormData();
+    fd.append("mode", mode);
+    fd.append("target", target);
+    if (rebootBtn) rebootBtn.hidden = true;
+    ajax({
+        url: "/hl202-boot-select",
+        data: fd,
+        done: (raw) => {
+            try {
+                renderHl202BootState(JSON.parse(raw));
+            } catch (e) {}
+            if (status) {
+                status.hidden = false;
+                status.textContent = t("hl202_boot.saved", "Boot selection saved.");
+            }
+            if (rebootBtn) rebootBtn.hidden = false;
+        },
+        fail: (xhr) => {
+            if (status) {
+                status.hidden = false;
+                status.textContent = translateHl202Message(xhr.responseText) || t("hl202_boot.save_fail", "Failed to save boot selection.");
+            }
+        },
+    });
+}
+
+function removeHl202Oem() {
+    if (!confirm(t("hl202_oem.remove_confirm", "Remove OEM firmware volumes (oem-ready, oem-fit, oem-data)? OpenWrt system and settings will be kept.")))
+        return;
+    const status = document.getElementById("oem_status");
+    if (status) {
+        status.hidden = false;
+        status.textContent = t("hl202_oem.removing", "Removing OEM firmware…");
+    }
+    ajax({
+        url: "/hl202-oem-remove",
+        data: new FormData(),
+        done: (raw) => {
+            try {
+                renderHl202BootState(JSON.parse(raw));
+            } catch (e) {}
+            if (status) status.textContent = t("hl202_oem.removed", "OEM firmware removed.");
+        },
+        fail: (xhr) => {
+            if (status) status.textContent = translateHl202Message(xhr.responseText) || t("hl202_oem.remove_fail", "Failed to remove OEM firmware.");
+        },
+    });
+}
+
+function rebootHl202Device() {
+    const status = document.getElementById("hl202_boot_status");
+    ajax({
+        url: "/reboot",
+        data: new FormData(),
+        done: () => {
+            if (status) status.textContent = t("hl202_boot.rebooting", "Rebooting…");
+        },
+        fail: () => {
+            if (status) status.textContent = t("hl202_boot.rebooting", "Rebooting…");
+        },
+    });
+}
+
 /* consoleInit moved to console_js.js */
 
 /* envInit moved to env_js.js */
@@ -1293,7 +1492,8 @@ function appInit(pageName) {
     getSysInfo();
     getSysInfoNand();
     pageName === "console" && typeof consoleInit === "function" && consoleInit();
-    pageName === "env" && typeof envInit === "function" && envInit()
+    pageName === "env" && typeof envInit === "function" && envInit();
+    pageName === "hl202-oem" && refreshHl202BootState();
     pageName === "settings" && typeof settingsInit === "function" && settingsInit();
     pageName === "ubi" && typeof ubiInit === "function" && ubiInit();
     pageName === "fail" && typeof failInit === "function" && failInit();

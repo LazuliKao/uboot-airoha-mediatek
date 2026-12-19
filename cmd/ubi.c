@@ -28,6 +28,9 @@
 #include <linux/errno.h>
 #include <jffs2/load_kernel.h>
 #include <linux/log2.h>
+#include <mapmem.h>
+
+#include "hl202-stock.h"
 
 #undef ubi_msg
 #define ubi_msg(fmt, ...) printf("UBI: " fmt "\n", ##__VA_ARGS__)
@@ -213,11 +216,27 @@ bad:
 	return err;
 }
 
+int ubi_install_guard(const char *volume)
+{
+	if (IS_ENABLED(CONFIG_CMD_UBI_INSTALL_GUARD) && ubi &&
+	    (!strcmp(volume, "fit") || !strcmp(volume, "fip") ||
+	     !strcmp(volume, "rootfs_data")) && ubi_find_volume("oem-install")) {
+		printf("UBI: incomplete OEM installation; refusing operation on %s\n",
+		       volume);
+		return -EBUSY;
+	}
+	return 0;
+}
+
 int ubi_create_vol(const char *volume, int64_t size, bool dynamic, int vol_id,
 		   bool skipcheck)
 {
 	struct ubi_mkvol_req req;
 	int err;
+
+	err = ubi_install_guard(volume);
+	if (err)
+		return err;
 
 	if (dynamic)
 		req.vol_type = UBI_DYNAMIC_VOLUME;
@@ -278,6 +297,10 @@ static int __ubi_remove_vol(struct ubi_volume *vol)
 {
 	int err, reserved_pebs, i;
 
+	err = ubi_install_guard(vol->name);
+	if (err)
+		return err;
+
 	if (ubi->ro_mode) {
 		printf("It's read-only mode\n");
 		err = -EROFS;
@@ -330,12 +353,34 @@ int ubi_remove_vol(const char *volume)
 	return __ubi_remove_vol(vol);
 }
 
+static void ubi_add_rename(struct list_head *list, struct ubi_rename_entry *entry,
+			   struct ubi_volume_desc *desc, struct ubi_volume *vol,
+			   const char *name)
+{
+	entry->new_name_len = strlen(name);
+	strcpy(entry->new_name, name);
+	entry->remove = 0;
+	desc->vol = vol;
+	desc->mode = 0;
+	entry->desc = desc;
+	list_add_tail(&entry->list, list);
+}
+
 static int ubi_rename_vol(const char *oldname, const char *newname)
 {
 	struct ubi_volume *vol;
 	struct ubi_rename_entry rename;
 	struct ubi_volume_desc desc;
 	struct list_head list;
+	int err;
+
+	/* Renaming either endpoint could otherwise bypass the install guard. */
+	err = ubi_install_guard(oldname);
+	if (err)
+		return err;
+	err = ubi_install_guard(newname);
+	if (err)
+		return err;
 
 	vol = ubi_require_volume(oldname);
 	if (!vol)
@@ -351,24 +396,528 @@ static int ubi_rename_vol(const char *oldname, const char *newname)
 		return -EROFS;
 	}
 
-	rename.new_name_len = strlen(newname);
-	strcpy(rename.new_name, newname);
-	rename.remove = 0;
-	desc.vol = vol;
-	desc.mode = 0;
-	rename.desc = &desc;
-	INIT_LIST_HEAD(&rename.list);
+	if (strlen(newname) > UBI_VOL_NAME_MAX)
+		return -ENAMETOOLONG;
 	INIT_LIST_HEAD(&list);
-	list_add(&rename.list, &list);
+	ubi_add_rename(&list, &rename, &desc, vol, newname);
 
 	return ubi_rename_volumes(ubi, &list);
 }
+
+#ifdef CONFIG_CMD_UBI_INSTALL_GUARD
+#define OEM_DATA_LEBS 64
+#define OEM_MIN_OVERLAY_LEBS 128
+
+static bool install_test_stop(const char *stage)
+{
+#ifdef CONFIG_SANDBOX
+	const char *stop = env_get("hl202_test_stop");
+
+	return stop && !strcmp(stop, stage);
+#else
+	return false;
+#endif
+}
+
+static bool install_vol_is(struct ubi_volume *vol, int type, int lebs)
+{
+	return vol && vol->vol_type == type && vol->alignment == 1 &&
+	       !vol->skip_check && vol->reserved_pebs == lebs;
+}
+
+static int install_compare(struct ubi_volume *vol, const void *data,
+			   size_t size, void *scratch)
+{
+	size_t off, n;
+	int ret;
+
+	if (vol->corrupted || vol->upd_marker || vol->updating ||
+	    (vol->vol_type == UBI_STATIC_VOLUME && vol->used_bytes != size))
+		return -EIO;
+
+	for (off = 0; off < size; off += n) {
+		n = min_t(size_t, size - off, ubi->leb_size);
+		ret = ubi_volume_read(vol->name, scratch, off, n);
+		if (ret)
+			return ret;
+		if (memcmp(scratch, (const u8 *)data + off, n))
+			return -EBADMSG;
+	}
+	return 0;
+}
+
+static int install_stage(const char *tmp, const char *final, int lebs,
+			 bool dynamic, const void *data, size_t size, void *scratch)
+{
+	int ret;
+
+	if (ubi_find_volume(final))
+		return install_compare(ubi_find_volume(final), data, size, scratch);
+	if (!ubi_find_volume(tmp)) {
+		ret = ubi_create_vol(tmp, (s64)lebs * ubi->leb_size, dynamic,
+				     UBI_VOL_NUM_AUTO, false);
+		if (ret)
+			return ret;
+	}
+	ret = ubi_volume_write(tmp, data, 0, size);
+	if (ret)
+		return ret;
+	ret = install_compare(ubi_find_volume(tmp), data, size, scratch);
+	if (ret)
+		return ret;
+	return ubi_rename_vol(tmp, final);
+}
+
+/* The caller must attach the correct partition and validate the OEM bundle. */
+int ubi_hl202_install(const void *fit, size_t fit_size,
+		      const void *seed, size_t seed_size)
+{
+	static const char * const names[][2] = {
+		{ "oem-fit.tmp", "oem-fit" }, { "oem-data.tmp", "oem-data" },
+	};
+	struct ubi_volume *old, *marker, *overlay, *ready, *tmp, *final;
+	struct ubi_rename_entry entries[2];
+	struct ubi_volume_desc desc[2];
+	LIST_HEAD(renames);
+	int lebs[2], budget, slots = 0, need_slots = 0, i, ret;
+	void *scratch;
+
+	if (!ubi || ubi->ro_mode || ubi->corr_peb_count || !fit_size ||
+	    fit_size > ubi->flash_size || !seed_size ||
+	    seed_size > (size_t)OEM_DATA_LEBS * ubi->leb_size ||
+	    !ubi_find_volume("fit") || !ubi_find_volume("factory") ||
+	    !ubi_find_volume("fip"))
+		return -EINVAL;
+
+	lebs[0] = DIV_ROUND_UP(fit_size, ubi->leb_size);
+	lebs[1] = OEM_DATA_LEBS;
+	old = ubi_find_volume("rootfs_data");
+	marker = ubi_find_volume("oem-install");
+	ready = ubi_find_volume("oem-ready");
+	overlay = ubi_find_volume("oem-overlay.tmp");
+	if (ready)
+		return -EEXIST;
+	if ((!!old == !!marker) ||
+	    !install_vol_is(old ?: marker, UBI_DYNAMIC_VOLUME,
+			    (old ?: marker)->reserved_pebs))
+		return -EINVAL;
+
+	budget = ubi->avail_pebs + (old ?: marker)->reserved_pebs - 1;
+	budget -= max(0, ubi->beb_rsvd_level - ubi->beb_rsvd_pebs);
+	for (i = 0; i < ARRAY_SIZE(names); i++) {
+		tmp = ubi_find_volume(names[i][0]);
+		final = ubi_find_volume(names[i][1]);
+		if ((tmp && final) || (old && (tmp || final)))
+			return -EINVAL;
+		if (tmp || final) {
+			if (!install_vol_is(tmp ?: final, i ? UBI_DYNAMIC_VOLUME :
+					    UBI_STATIC_VOLUME, lebs[i]))
+				return -EINVAL;
+		} else {
+			budget -= lebs[i];
+			need_slots++;
+		}
+	}
+	if (overlay) {
+		if (!marker || marker->reserved_pebs != 1 ||
+		    !ubi_find_volume("oem-fit") || !ubi_find_volume("oem-data") ||
+		    !install_vol_is(overlay, UBI_DYNAMIC_VOLUME, overlay->reserved_pebs) ||
+		    overlay->upd_marker || overlay->updating || overlay->corrupted)
+			return -EINVAL;
+		budget += overlay->reserved_pebs;
+	} else {
+		need_slots++;
+	}
+	for (i = 0; i < ubi->vtbl_slots; i++)
+		if (!ubi->volumes[i])
+			slots++;
+	if (budget < OEM_MIN_OVERLAY_LEBS || slots < need_slots)
+		return -ENOSPC;
+
+	scratch = malloc_cache_aligned(ubi->leb_size);
+	if (!scratch)
+		return -ENOMEM;
+	if (old) {
+		ret = ubi_rename_vol("rootfs_data", "oem-install");
+		if (ret)
+			goto out;
+		marker = old;
+	}
+	if (install_test_stop("marker")) {
+		ret = -EINTR;
+		goto out;
+	}
+	/* Discard the original overlay, including the marker's remaining LEB. */
+	desc[0].vol = marker;
+	desc[0].mode = UBI_EXCLUSIVE;
+	ret = ubi_resize_volume(&desc[0], 1);
+	if (ret)
+		goto out;
+	ret = ubi_start_update(ubi, marker, 0);
+	if (ret)
+		goto out;
+	if (install_test_stop("shrink")) {
+		ret = -EINTR;
+		goto out;
+	}
+	ret = install_stage(names[0][0], names[0][1], lebs[0], false,
+			    fit, fit_size, scratch);
+	if (ret)
+		goto out;
+	if (install_test_stop("fit")) {
+		ret = -EINTR;
+		goto out;
+	}
+	ret = install_stage(names[1][0], names[1][1], lebs[1], true,
+			    seed, seed_size, scratch);
+	if (ret)
+		goto out;
+	if (!overlay) {
+		if (ubi->avail_pebs < OEM_MIN_OVERLAY_LEBS) {
+			ret = -ENOSPC;
+			goto out;
+		}
+		ret = ubi_create_vol("oem-overlay.tmp", -1, true, UBI_VOL_NUM_AUTO,
+				     false);
+		if (ret)
+			goto out;
+		overlay = ubi_find_volume("oem-overlay.tmp");
+	}
+	if (install_test_stop("overlay")) {
+		ret = -EINTR;
+		goto out;
+	}
+	ubi_add_rename(&renames, &entries[0], &desc[0], marker, "oem-ready");
+	ubi_add_rename(&renames, &entries[1], &desc[1], overlay, "rootfs_data");
+	ret = ubi_rename_volumes(ubi, &renames);
+out:
+	free(scratch);
+	return ret;
+}
+
+static int hl202_ensure_ubi(void)
+{
+	if (ubi)
+		return 0;
+	return ubi_part("ubi", NULL);
+}
+
+int ubi_hl202_oem_is_ready(void)
+{
+	if (hl202_ensure_ubi())
+		return 0;
+	return !ubi_find_volume("oem-install") &&
+	       ubi_find_volume("oem-ready") &&
+	       ubi_find_volume("oem-fit") &&
+	       ubi_find_volume("oem-data");
+}
+
+int ubi_hl202_update_fit(const void *fit, size_t fit_size)
+{
+	struct ubi_volume *old_fit;
+	struct ubi_volume_desc desc;
+	void *scratch;
+	int lebs, ret;
+
+	if (!ubi || ubi->ro_mode || ubi->corr_peb_count || !fit_size ||
+	    fit_size > ubi->flash_size || !ubi_hl202_oem_is_ready())
+		return -EINVAL;
+	old_fit = ubi_find_volume("oem-fit");
+	if (!old_fit || old_fit->vol_type != UBI_STATIC_VOLUME)
+		return -EINVAL;
+	lebs = DIV_ROUND_UP(fit_size, ubi->leb_size);
+	if (lebs > old_fit->reserved_pebs + ubi->avail_pebs)
+		return -ENOSPC;
+
+	scratch = malloc_cache_aligned(ubi->leb_size);
+	if (!scratch)
+		return -ENOMEM;
+	if (lebs != old_fit->reserved_pebs) {
+		desc.vol = old_fit;
+		desc.mode = UBI_EXCLUSIVE;
+		ret = ubi_resize_volume(&desc, lebs);
+		if (ret)
+			goto out;
+	}
+	ret = ubi_volume_write("oem-fit", fit, 0, fit_size);
+	if (ret)
+		goto out;
+	ret = install_compare(ubi_find_volume("oem-fit"), fit, fit_size, scratch);
+out:
+	free(scratch);
+	return ret;
+}
+
+int ubi_hl202_has_oem_volumes(void)
+{
+	static const char * const vols[] = {
+		"oem-install", "oem-ready", "oem-fit", "oem-data",
+		"oem-fit.tmp", "oem-data.tmp", "oem-overlay.tmp",
+	};
+	int i;
+
+	if (hl202_ensure_ubi())
+		return 0;
+	for (i = 0; i < ARRAY_SIZE(vols); i++)
+		if (ubi_find_volume(vols[i]))
+			return 1;
+	return 0;
+}
+
+int ubi_hl202_remove_oem(void)
+{
+	static const char * const vols[] = {
+		"oem-install", "oem-ready", "oem-fit", "oem-data",
+		"oem-fit.tmp", "oem-data.tmp", "oem-overlay.tmp",
+	};
+	const char *val;
+	int i, ret, env_dirty = 0;
+
+	if (hl202_ensure_ubi())
+		return -ENODEV;
+	for (i = 0; i < ARRAY_SIZE(vols); i++) {
+		if (!ubi_find_volume(vols[i]))
+			continue;
+		ret = ubi_remove_vol((char *)vols[i]);
+		if (ret)
+			return ret;
+	}
+	val = env_get("hl202_boot_target");
+	if (val && !strcmp(val, "oem")) {
+		env_set("hl202_boot_target", "openwrt");
+		env_dirty = 1;
+	}
+	val = env_get("hl202_boot_once");
+	if (val && !strcmp(val, "oem")) {
+		env_set("hl202_boot_once", NULL);
+		env_dirty = 1;
+	}
+	if (env_dirty) {
+		ret = env_save();
+		if (ret)
+			return ret;
+	}
+	return 0;
+}
+
+int hl202_env_has_custom_bootcmd(void)
+{
+	const char *bc = env_get("bootcmd");
+
+	if (!bc || !*bc)
+		return 0;
+	if (!strcmp(bc, "run check_buttons ; run boot_ubi") ||
+	    !strcmp(bc, "run boot_ubi") ||
+	    strstr(bc, "hl202_boot"))
+		return 0;
+	return 1;
+}
+
+int hl202_migrate_env(void)
+{
+	const char *bc, *bu, *bt, *ev;
+
+	if (hl202_env_has_custom_bootcmd()) {
+		printf("HL202: custom bootcmd detected; skipping automatic migration\n");
+		return 0;
+	}
+	bc = env_get("bootcmd");
+	bu = env_get("boot_ubi");
+	bt = env_get("hl202_boot_target");
+	ev = env_get("hl202_env_version");
+	if (ev && !strcmp(ev, "1") && bu && !strcmp(bu, "hl202_boot") &&
+	    bc && *bc && bt && *bt)
+		return 0;
+
+	if (!bc || !*bc || !strcmp(bc, "run boot_ubi"))
+		env_set("bootcmd", "run check_buttons ; run boot_ubi");
+	env_set("boot_ubi", "hl202_boot");
+	if (!bt || !*bt)
+		env_set("hl202_boot_target", "openwrt");
+	env_set("hl202_env_version", "1");
+	if (env_save())
+		printf("HL202: warning: failed to save migrated environment\n");
+	return 0;
+}
+
+int hl202_set_boot_default(const char *target)
+{
+	if (!target || (strcmp(target, "openwrt") && strcmp(target, "oem")))
+		return -EINVAL;
+	if (!strcmp(target, "oem") && !ubi_hl202_oem_is_ready())
+		return -ENOENT;
+	env_set("hl202_boot_target", target);
+	return env_save();
+}
+
+int hl202_set_boot_once(const char *target)
+{
+	if (!target)
+		return -EINVAL;
+	if (!strcmp(target, "clear")) {
+		env_set("hl202_boot_once", NULL);
+		return env_save();
+	}
+	if (strcmp(target, "openwrt") && strcmp(target, "oem"))
+		return -EINVAL;
+	if (!strcmp(target, "oem") && !ubi_hl202_oem_is_ready())
+		return -ENOENT;
+	env_set("hl202_boot_once", target);
+	return env_save();
+}
+
+static int hl202_try_boot_oem(void)
+{
+	const char *read_cmd, *img_cmd, *saved;
+	int ret;
+
+	if (!ubi_hl202_oem_is_ready())
+		return -ENOENT;
+	read_cmd = env_get("ubi_read_oem");
+	if (read_cmd && *read_cmd)
+		ret = run_command(read_cmd, 0);
+	else
+		ret = run_command("ubi part ubi && ubi read $loadaddr oem-fit && iminfo $loadaddr", 0);
+	if (ret)
+		return -EIO;
+	saved = env_get("bootargs");
+	env_set("hl202_saved_bootargs", saved);
+	env_set("bootargs", NULL);
+	img_cmd = env_get("boot_oem_image");
+	if (img_cmd && *img_cmd)
+		ret = run_command(img_cmd, 0);
+	else
+		ret = run_command("bootm $loadaddr#config-oem", 0);
+	env_set("bootargs", env_get("hl202_saved_bootargs"));
+	env_set("hl202_saved_bootargs", NULL);
+	return ret ? -EIO : 0;
+}
+
+static int do_hl202_boot(struct cmd_tbl *cmdtp, int flag, int argc,
+			 char *const argv[])
+{
+	const char *target = NULL, *once;
+	char once_buf[16];
+	int force_oem = 0;
+
+	if (argc > 2)
+		return CMD_RET_USAGE;
+	if (argc == 2) {
+		if (!strcmp(argv[1], "oem")) {
+			target = "oem";
+			force_oem = 1;
+		} else if (!strcmp(argv[1], "openwrt")) {
+			target = "openwrt";
+		} else {
+			return CMD_RET_USAGE;
+		}
+	} else {
+		hl202_migrate_env();
+		once = env_get("hl202_boot_once");
+		target = env_get("hl202_boot_target");
+		if (!target || (strcmp(target, "openwrt") && strcmp(target, "oem")))
+			target = "openwrt";
+		if (once && (!strcmp(once, "openwrt") || !strcmp(once, "oem"))) {
+			strlcpy(once_buf, once, sizeof(once_buf));
+			env_set("hl202_boot_once", NULL);
+			if (env_save())
+				printf("HL202: failed to clear hl202_boot_once; ignoring one-shot override\n");
+			else
+				target = once_buf;
+		}
+	}
+
+	if (!strcmp(target, "oem")) {
+		if (!hl202_try_boot_oem())
+			return CMD_RET_SUCCESS;
+		printf("HL202: OEM boot unavailable, trying OpenWrt\n");
+		if (force_oem)
+			return CMD_RET_FAILURE;
+	}
+	return run_command("run boot_production ; bootfailsafe ; run boot_tftp_forever", 0);
+}
+
+static int do_hl202_boot_ctl(struct cmd_tbl *cmdtp, int flag, int argc,
+			     char *const argv[])
+{
+	int ret;
+
+	if (argc < 2)
+		return CMD_RET_USAGE;
+	if (!strcmp(argv[1], "status")) {
+		const char *def = env_get("hl202_boot_target") ?: "openwrt";
+		const char *once = env_get("hl202_boot_once") ?: "";
+		printf("default=%s once=%s oem_ready=%d custom_bootcmd=%d\n",
+		       def, once, ubi_hl202_oem_is_ready(),
+		       hl202_env_has_custom_bootcmd());
+		return CMD_RET_SUCCESS;
+	}
+	if (!strcmp(argv[1], "migrate")) {
+		hl202_migrate_env();
+		return CMD_RET_SUCCESS;
+	}
+	if (!strcmp(argv[1], "remove_oem")) {
+		ret = ubi_hl202_remove_oem();
+		printf("HL202 remove OEM result: %d\n", ret);
+		return ret ? CMD_RET_FAILURE : CMD_RET_SUCCESS;
+	}
+	if (argc != 3)
+		return CMD_RET_USAGE;
+	if (!strcmp(argv[1], "default")) {
+		ret = hl202_set_boot_default(argv[2]);
+		return ret ? CMD_RET_FAILURE : CMD_RET_SUCCESS;
+	}
+	if (!strcmp(argv[1], "once")) {
+		ret = hl202_set_boot_once(argv[2]);
+		return ret ? CMD_RET_FAILURE : CMD_RET_SUCCESS;
+	}
+	return CMD_RET_USAGE;
+}
+
+U_BOOT_CMD(hl202_boot, 2, 0, do_hl202_boot,
+	   "HL202 dual-boot selector and runner",
+	   "[openwrt|oem]");
+
+U_BOOT_CMD(hl202_boot_ctl, 3, 0, do_hl202_boot_ctl,
+	   "manage HL202 dual-boot selection and OEM removal",
+	   "status | migrate | remove_oem | default <openwrt|oem> | once <openwrt|oem|clear>");
+
+#ifdef CONFIG_SANDBOX
+static int do_hl202_install_test(struct cmd_tbl *cmdtp, int flag, int argc,
+				char *const argv[])
+{
+	unsigned long fit_size, seed_size;
+	const void *fit, *seed;
+	int ret;
+
+	if (argc != 5)
+		return CMD_RET_USAGE;
+	fit_size = hextoul(argv[2], NULL);
+	seed_size = hextoul(argv[4], NULL);
+	fit = map_sysmem(hextoul(argv[1], NULL), fit_size);
+	seed = map_sysmem(hextoul(argv[3], NULL), seed_size);
+	ret = ubi_hl202_install(fit, fit_size, seed, seed_size);
+	unmap_sysmem(seed);
+	unmap_sysmem(fit);
+	printf("HL202 install result: %d\n", ret);
+	return ret ? CMD_RET_FAILURE : CMD_RET_SUCCESS;
+}
+
+U_BOOT_CMD(hl202_install_test, 5, 0, do_hl202_install_test,
+	   "exercise HL202 install transaction on sandbox NAND",
+	   "fit-address fit-size seed-address seed-size");
+#endif
+#endif
 
 static int ubi_volume_continue_write(const char *volume, const void *buf,
 				     size_t size)
 {
 	int err;
 	struct ubi_volume *vol;
+
+	err = ubi_install_guard(volume);
+	if (err)
+		return err;
 
 	vol = ubi_require_volume(volume);
 	if (vol == NULL)
@@ -412,6 +961,10 @@ int ubi_volume_begin_write(const char *volume, const void *buf, size_t size,
 	int rsvd_bytes;
 	struct ubi_volume *vol;
 
+	err = ubi_install_guard(volume);
+	if (err)
+		return err;
+
 	vol = ubi_require_volume(volume);
 	if (vol == NULL)
 		return -ENODEV;
@@ -443,6 +996,10 @@ static int ubi_volume_offset_write(const char *volume, const void *buf,
 	struct ubi_volume *vol;
 	loff_t off = offset;
 	void *tbuf;
+
+	ret = ubi_install_guard(volume);
+	if (ret)
+		return ret;
 
 	vol = ubi_require_volume(volume);
 	if (!vol)
@@ -688,6 +1245,13 @@ int ubi_part(const char *part_name, const char *vid_header_offset)
 		printf("Partition %s not found!\n", part_name);
 		return -ENODEV;
 	}
+	if (IS_ENABLED(CONFIG_CMD_UBI_INSTALL_GUARD)) {
+		err = hl202_stock_cleanup(mtd);
+		if (err) {
+			put_mtd_device(mtd);
+			return err;
+		}
+	}
 	put_mtd_device(mtd);
 
 	err = ubi_dev_scan(mtd, vid_header_offset);
@@ -916,6 +1480,10 @@ static int do_ubi(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[])
 	}
 
 	if (strncmp(argv[1], "read", 4) == 0) {
+		/* Existing saved environments commonly boot with 'ubi read ... fit'. */
+		if (argc >= 4 && !strcmp(argv[3], "fit") &&
+		    ubi_install_guard(argv[3]))
+			return CMD_RET_FAILURE;
 		size = 0;
 
 		/* E.g., read volume size */

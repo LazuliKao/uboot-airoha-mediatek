@@ -694,8 +694,11 @@ static int do_mtd_erase(struct cmd_tbl *cmdtp, int flag, int argc,
 		}
 
 		ret = mtd_erase(mtd, &erase_op);
-		if (ret && ret != -EIO)
+		if (ret) {
+			printf("Erase failed at 0x%08llx: %d\n",
+			       erase_op.addr, ret);
 			break;
+		}
 
 		len -= mtd->erasesize;
 		erase_op.addr += mtd->erasesize;
@@ -703,7 +706,7 @@ static int do_mtd_erase(struct cmd_tbl *cmdtp, int flag, int argc,
 
 	led_activity_off();
 
-	if (ret && ret != -EIO)
+	if (ret)
 		ret = CMD_RET_FAILURE;
 	else
 		ret = CMD_RET_SUCCESS;

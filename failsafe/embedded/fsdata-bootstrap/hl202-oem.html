@@ -1,0 +1,67 @@
+<!DOCTYPE HTML>
+<html>
+
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<title>HL202 OEM installation</title>
+	<script src="/theme.js"></script>
+	<link rel="stylesheet" href="/style.css">
+	<script src="/i18n.js"></script>
+	<script src="/main.js"></script>
+</head>
+
+<body onload="appInit('hl202-oem')" data-page="hl202-oem">
+	<div class="app">
+		<aside id="sidebar" class="sidebar"></aside>
+		<div class="main">
+			<div id="m">
+				<div class="card-head">
+					<div class="upload-hero" aria-hidden="true">
+						<svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+							<rect x="5" y="5" width="14" height="14" rx="2"></rect>
+							<path d="M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3"></path>
+						</svg>
+					</div>
+					<h1 data-i18n="nav.hl202_oem">HL202 OEM installation</h1>
+					<p data-i18n="hl202_oem.hint">Select the HL202 OEM installation FIT (.itb).</p>
+				</div>
+				<div class="card-main">
+					<form id="oem_form" action="/hl202-oem" method="post" enctype="multipart/form-data" onsubmit="installHl202Oem(event)">
+						<input type="file" name="oem" accept=".itb" required>
+						<button class="button" type="submit" data-i18n="hl202_oem.install">Install OEM firmware</button>
+					</form>
+					<p id="oem_status" role="status" hidden></p>
+					<div style="margin-top: 12px;">
+						<button id="oem_remove_btn" class="button" type="button" onclick="removeHl202Oem()" data-i18n="hl202_oem.remove" disabled>Remove OEM firmware</button>
+					</div>
+				</div>
+				<div class="card-main" id="hl202_boot_section">
+					<h2 data-i18n="hl202_boot.title">Boot system</h2>
+					<p id="hl202_boot_summary"></p>
+					<p id="hl202_boot_warn" hidden></p>
+					<div style="display:flex;flex-wrap:wrap;gap:8px;margin:10px 0;">
+						<button class="button" type="button" onclick="selectHl202Boot('once','openwrt')" data-i18n="hl202_boot.once_openwrt">Next boot only: OpenWrt</button>
+						<button id="boot_once_oem" class="button" type="button" onclick="selectHl202Boot('once','oem')" data-i18n="hl202_boot.once_oem" disabled>Next boot only: OEM</button>
+						<button class="button" type="button" onclick="selectHl202Boot('default','openwrt')" data-i18n="hl202_boot.def_openwrt">Set default: OpenWrt</button>
+						<button id="boot_def_oem" class="button" type="button" onclick="selectHl202Boot('default','oem')" data-i18n="hl202_boot.def_oem" disabled>Set default: OEM</button>
+					</div>
+					<p id="hl202_boot_status" role="status" hidden></p>
+					<button id="hl202_reboot_btn" class="button" type="button" onclick="rebootHl202Device()" data-i18n="hl202_boot.reboot" hidden>Reboot</button>
+				</div>
+				<div class="card-foot">
+					<div class="i w">
+						<strong data-i18n="common.warnings">WARNINGS</strong>
+						<ul>
+							<li data-i18n="hl202_oem.erase">First installation clears OpenWrt settings and installed packages. The OpenWrt system image is kept.</li>
+							<li data-i18n="hl202_oem.retry">Do not power off during installation. If interrupted, return to this page and upload the same FIT.</li>
+						</ul>
+					</div>
+				</div>
+			</div>
+			<div id="version"></div>
+		</div>
+	</div>
+</body>
+
+</html>

@@ -160,6 +160,19 @@ int ubi_create_vol(const char *volume, int64_t size, bool dynamic, int vol_id,
  */
 struct ubi_volume *ubi_find_volume(const char *volume);
 
+/* Refuse protected volume operations while the installation marker exists. */
+int ubi_install_guard(const char *volume);
+int ubi_hl202_install(const void *fit, size_t fit_size,
+		      const void *seed, size_t seed_size);
+int ubi_hl202_update_fit(const void *fit, size_t fit_size);
+int ubi_hl202_oem_is_ready(void);
+int ubi_hl202_has_oem_volumes(void);
+int ubi_hl202_remove_oem(void);
+int hl202_env_has_custom_bootcmd(void);
+int hl202_migrate_env(void);
+int hl202_set_boot_default(const char *target);
+int hl202_set_boot_once(const char *target);
+
 /**
  * ubi_remove_vol() - remove UBI volume
  * @volume: name of the volume to remove

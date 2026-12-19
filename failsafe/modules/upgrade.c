@@ -56,9 +56,341 @@
 #include <vsprintf.h>
 
 #include <failsafe/error.h>
+#include <failsafe/fs.h>
 #include <failsafe/fw_type.h>
 #include <failsafe/internal.h>
 #include <failsafe/led.h>
+
+#ifdef CONFIG_CMD_UBI_INSTALL_GUARD
+#include <asm/unaligned.h>
+#include <image.h>
+#include <linux/libfdt.h>
+#include <mtd.h>
+#include <ubi_uboot.h>
+
+#include "../../fs/ubifs/ubifs-media.h"
+
+#define HL202_OEM_MAX_SIZE (64 * 1024 * 1024)
+#define HL202_LEB_SIZE 126976
+#define HL202_MIN_IO 2048
+
+static int hl202_oem_config(const void *data, size_t size)
+{
+	if (size < sizeof(struct fdt_header) || fdt_check_full(data, size))
+		return -EINVAL;
+	return fdt_path_offset(data, "/configurations/config-oem");
+}
+
+static int hl202_oem_bundle(const void *fit, size_t size, const void **seed,
+			    size_t *seed_size)
+{
+	static const char * const props[] = { "kernel", "fdt", "ramdisk", "oem-data" };
+	static const u8 types[] = { IH_TYPE_KERNEL, IH_TYPE_FLATDT, IH_TYPE_RAMDISK,
+				    IH_TYPE_FILESYSTEM };
+	const struct ubifs_sb_node *sb;
+	int cfg, i, img, len, child, alg_len, images, count = 0;
+	const void *data;
+	const char *algo;
+	const fdt32_t *version;
+	bool sha256;
+
+	if (size > HL202_OEM_MAX_SIZE)
+		return -EFBIG;
+	cfg = hl202_oem_config(fit, size);
+	if (cfg < 0 || fdt_totalsize(fit) != size || fit_check_format(fit, size))
+		return -EINVAL;
+	version = fdt_getprop(fit, cfg, "hl202,install-version", &len);
+	if (!version || len != sizeof(*version) || fdt32_to_cpu(*version) != 1 ||
+	    fit_config_verify(fit, cfg))
+		return -EINVAL;
+
+	images = fdt_path_offset(fit, "/images");
+	if (images < 0)
+		return -EINVAL;
+	fdt_for_each_subnode(img, fit, images)
+		count++;
+	if (count != ARRAY_SIZE(props))
+		return -EINVAL;
+
+	for (i = 0; i < ARRAY_SIZE(props); i++) {
+		img = fit_conf_get_prop_node_index(fit, cfg, props[i], 0);
+		if (img < 0 || fit_conf_get_prop_node_count(fit, cfg, props[i]) != 1 ||
+		    !fit_image_check_type(fit, img, types[i]) ||
+		    fdt_getprop(fit, img, "data-position", NULL) ||
+		    fdt_getprop(fit, img, "data-offset", NULL))
+			return -EINVAL;
+		data = fdt_getprop(fit, img, "data", &len);
+		if (!data || len <= 0)
+			return -EINVAL;
+		sha256 = false;
+		fdt_for_each_subnode(child, fit, img) {
+			algo = fdt_getprop(fit, child, "algo", &alg_len);
+			if (!strncmp(fdt_get_name(fit, child, NULL), "hash", 4) &&
+			    !fdt_getprop(fit, child, "ignore", NULL) &&
+			    algo && alg_len == sizeof("sha256") &&
+			    !memcmp(algo, "sha256", sizeof("sha256")))
+				sha256 = true;
+		}
+		if (!sha256 || !fit_image_verify(fit, img))
+			return -EBADMSG;
+	}
+
+	/* The last image is a raw mkfs.ubifs seed, not a UBI container. */
+	sb = data;
+	if (len < sizeof(*sb) || len % HL202_LEB_SIZE ||
+	    get_unaligned_le32(&sb->ch.magic) != UBIFS_NODE_MAGIC ||
+	    sb->ch.node_type != UBIFS_SB_NODE ||
+	    get_unaligned_le32(&sb->min_io_size) != HL202_MIN_IO ||
+	    get_unaligned_le32(&sb->leb_size) != HL202_LEB_SIZE ||
+	    get_unaligned_le32(&sb->leb_cnt) != len / HL202_LEB_SIZE ||
+	    len / HL202_LEB_SIZE > 64 ||
+	    get_unaligned_le32(&sb->max_leb_cnt) != 64)
+		return -EINVAL;
+	*seed = data;
+	*seed_size = len;
+	return 0;
+}
+
+static struct {
+	int done;
+	int code;
+	char msg[128];
+} hl202_oem_last;
+
+static void hl202_oem_set_status(int code, const char *msg)
+{
+	hl202_oem_last.done = 1;
+	hl202_oem_last.code = code;
+	snprintf(hl202_oem_last.msg, sizeof(hl202_oem_last.msg), "%s", msg);
+}
+
+static void hl202_oem_status_handler(enum httpd_uri_handler_status status,
+				     struct httpd_request *request,
+				     struct httpd_response *response)
+{
+	char *buf;
+
+	if (status != HTTP_CB_NEW)
+		return;
+	buf = malloc(256);
+	if (!buf) {
+		failsafe_http_reply_text(response, 500, "out of memory");
+		return;
+	}
+	snprintf(buf, 256, "{\"done\":%d,\"code\":%d,\"message\":\"%s\"}",
+		 hl202_oem_last.done, hl202_oem_last.code, hl202_oem_last.msg);
+	failsafe_http_reply_json_alloc(response, 200, buf, buf);
+}
+
+static void hl202_boot_state_reply(struct httpd_response *response, int code)
+{
+	const char *def = env_get("hl202_boot_target");
+	const char *once = env_get("hl202_boot_once");
+	char *buf;
+
+	if (!def || (strcmp(def, "openwrt") && strcmp(def, "oem")))
+		def = "openwrt";
+	if (!once || (strcmp(once, "openwrt") && strcmp(once, "oem")))
+		once = "";
+	buf = malloc(256);
+	if (!buf) {
+		failsafe_http_reply_text(response, 500, "out of memory");
+		return;
+	}
+	snprintf(buf, 256,
+		 "{\"default\":\"%s\",\"once\":\"%s\",\"oem_ready\":%s,\"has_oem\":%s,\"custom_bootcmd\":%s}",
+		 def, once,
+		 ubi_hl202_oem_is_ready() ? "true" : "false",
+		 ubi_hl202_has_oem_volumes() ? "true" : "false",
+		 hl202_env_has_custom_bootcmd() ? "true" : "false");
+	failsafe_http_reply_json_alloc(response, code, buf, buf);
+}
+
+static void hl202_boot_state_handler(enum httpd_uri_handler_status status,
+				     struct httpd_request *request,
+				     struct httpd_response *response)
+{
+	if (status != HTTP_CB_NEW)
+		return;
+	hl202_migrate_env();
+	hl202_boot_state_reply(response, 200);
+}
+
+static void hl202_boot_select_handler(enum httpd_uri_handler_status status,
+				      struct httpd_request *request,
+				      struct httpd_response *response)
+{
+	struct httpd_form_value *mode, *target;
+	char mode_buf[16], target_buf[16];
+	int ret;
+
+	if (status != HTTP_CB_NEW)
+		return;
+	if (request->method != HTTP_POST) {
+		failsafe_http_reply_text(response, 405, "POST required");
+		return;
+	}
+	mode = httpd_request_find_value(request, "mode");
+	target = httpd_request_find_value(request, "target");
+	if (!mode || !target || mode->size >= sizeof(mode_buf) ||
+	    target->size >= sizeof(target_buf)) {
+		failsafe_http_reply_text(response, 400, "Missing mode or target");
+		return;
+	}
+	memcpy(mode_buf, mode->data, mode->size);
+	mode_buf[mode->size] = '\0';
+	memcpy(target_buf, target->data, target->size);
+	target_buf[target->size] = '\0';
+
+	if (!strcmp(mode_buf, "default"))
+		ret = hl202_set_boot_default(target_buf);
+	else if (!strcmp(mode_buf, "once"))
+		ret = hl202_set_boot_once(target_buf);
+	else
+		ret = -EINVAL;
+
+	if (ret == -EINVAL)
+		failsafe_http_reply_text(response, 400, "Invalid boot target");
+	else if (ret == -ENOENT)
+		failsafe_http_reply_text(response, 409, "OEM firmware is not ready");
+	else if (ret)
+		failsafe_http_reply_text(response, 500, "Failed to save U-Boot environment");
+	else
+		hl202_boot_state_reply(response, 200);
+}
+
+static void hl202_oem_remove_handler(enum httpd_uri_handler_status status,
+				     struct httpd_request *request,
+				     struct httpd_response *response)
+{
+	int ret;
+
+	if (status != HTTP_CB_NEW)
+		return;
+	if (request->method != HTTP_POST) {
+		failsafe_http_reply_text(response, 405, "POST required");
+		return;
+	}
+	ret = ubi_hl202_remove_oem();
+	if (ret)
+		failsafe_http_reply_text(response, 500, "Failed to remove OEM volumes");
+	else
+		hl202_boot_state_reply(response, 200);
+}
+
+static void hl202_oem_handler(enum httpd_uri_handler_status status,
+			      struct httpd_request *request,
+			      struct httpd_response *response)
+{
+#if !IS_ENABLED(CONFIG_WEBUI_FAILSAFE_UI_BOOTSTRAP)
+	static const char page[] =
+		"<!doctype html><meta charset=utf-8><title>HL202 OEM installation</title>"
+		"<h1>HL202 OEM installation</h1>"
+		"<p>First installation clears the OpenWrt overlay (settings and installed packages). "
+		"The OpenWrt system image is kept.</p>"
+		"<p>If interrupted, return to this page and upload the same installation FIT.</p>"
+		"<form method=post enctype=multipart/form-data>"
+		"<input type=file name=oem accept=.itb required> "
+		"<button>Install OEM firmware</button></form><p><a href=/>Recovery home</a></p>";
+#endif
+	struct httpd_form_value *file, *upd;
+	struct ubi_device *dev;
+	struct mtd_info *mtd;
+	const void *seed;
+	size_t seed_size;
+	int ret, do_update = 0;
+
+	if (status != HTTP_CB_NEW)
+		return;
+	if (request->method == HTTP_GET) {
+#if IS_ENABLED(CONFIG_WEBUI_FAILSAFE_UI_BOOTSTRAP)
+		if (failsafe_output_file(response, "hl202-oem.html", "text/html"))
+			failsafe_http_reply_text(response, 500, "Missing OEM installation page");
+#else
+		response->status = HTTP_RESP_STD;
+		response->data = page;
+		response->size = sizeof(page) - 1;
+		response->info.code = 200;
+		response->info.connection_close = 1;
+		response->info.content_type = "text/html";
+#endif
+		return;
+	}
+	if (request->method != HTTP_POST) {
+		failsafe_http_reply_text(response, 405, "POST required");
+		return;
+	}
+	file = httpd_request_find_value(request, "oem");
+	if (!file || hl202_oem_bundle(file->data, file->size, &seed, &seed_size)) {
+		failsafe_http_reply_text(response, 400, "Invalid HL202 OEM installation FIT");
+		return;
+	}
+	mtd_probe_devices();
+	mtd = get_mtd_device_nm("ubi");
+	if (IS_ERR(mtd)) {
+		failsafe_http_reply_text(response, 409, "Missing HL202 UBI partition");
+		return;
+	}
+	ret = !mtd->parent || mtd->offset != 0x20000 ||
+	      mtd->parent->size <= mtd->offset ||
+	      mtd->size != mtd->parent->size - mtd->offset ||
+	      mtd->erasesize != 0x20000 || mtd->writesize != HL202_MIN_IO;
+	put_mtd_device(mtd);
+	if (ret) {
+		failsafe_http_reply_text(response, 409, "Unexpected HL202 MTD geometry");
+		return;
+	}
+	/* Always reattach for retry after a failed in-memory volume update. */
+	if (ubi_detach() || ubi_part("ubi", NULL)) {
+		failsafe_http_reply_text(response, 500, "Cannot attach HL202 UBI");
+		return;
+	}
+	dev = ubi_devices[0];
+	if (!dev || dev->leb_size != HL202_LEB_SIZE || dev->min_io_size != HL202_MIN_IO) {
+		failsafe_http_reply_text(response, 409, "Unexpected HL202 UBI geometry");
+		return;
+	}
+	upd = httpd_request_find_value(request, "update");
+	if (upd && upd->size == 1 && *(const char *)upd->data == '1')
+		do_update = 1;
+	failsafe_led_set_phase(FAILSAFE_LED_UPGRADE);
+	hl202_oem_last.done = 0;
+	hl202_oem_last.code = 0;
+	hl202_oem_last.msg[0] = '\0';
+	ret = ubi_hl202_install(file->data, file->size, seed, seed_size);
+	if (ret == -EEXIST && do_update) {
+		ret = ubi_hl202_update_fit(file->data, file->size);
+		failsafe_led_set_phase(ret ? FAILSAFE_LED_FAIL : FAILSAFE_LED_SUCCESS);
+		printf("HL202 OEM update result: %d\n", ret);
+		if (ret == -ENOSPC) {
+			hl202_oem_set_status(ret, "Insufficient UBI space for updated OEM FIT");
+			failsafe_http_reply_text(response, 409, "Insufficient UBI space for updated OEM FIT");
+		} else if (ret) {
+			hl202_oem_set_status(ret, "OEM update failed; check serial log");
+			failsafe_http_reply_text(response, 500, "OEM update failed; check serial log");
+		} else {
+			hl202_oem_set_status(0, "OEM firmware updated. Saved OEM data and OpenWrt are preserved.");
+			failsafe_http_reply_text(response, 200, "OEM firmware updated. Saved OEM data and OpenWrt are preserved.");
+		}
+		return;
+	}
+	failsafe_led_set_phase(ret ? FAILSAFE_LED_FAIL : FAILSAFE_LED_SUCCESS);
+	printf("HL202 OEM installation result: %d\n", ret);
+	if (ret == -EEXIST) {
+		hl202_oem_set_status(ret, "OEM is already installed");
+		failsafe_http_reply_text(response, 409, "OEM is already installed");
+	} else if (ret == -ENOSPC) {
+		hl202_oem_set_status(ret, "Insufficient UBI space or volume slots");
+		failsafe_http_reply_text(response, 409, "Insufficient UBI space or volume slots");
+	} else if (ret) {
+		hl202_oem_set_status(ret, "OEM installation failed; check serial log and retry with the same FIT");
+		failsafe_http_reply_text(response, 500, "OEM installation failed; check serial log and retry with the same FIT");
+	} else {
+		hl202_oem_set_status(0, "OEM installed. The existing boot target is unchanged.");
+		failsafe_http_reply_text(response, 200, "OEM installed. The existing boot target is unchanged.");
+	}
+}
+#endif
 
 /* ------------------------------------------------------------------ */
 /*  Version handler                                                    */
@@ -423,6 +755,12 @@ void upload_handler(enum httpd_uri_handler_status status,
 
 	fw = httpd_request_find_value(request, "firmware");
 	if (fw) {
+#ifdef CONFIG_CMD_UBI_INSTALL_GUARD
+		if (hl202_oem_config(fw->data, fw->size) >= 0) {
+			failsafe_error(-EINVAL, "Use /hl202-oem for an HL202 OEM installation FIT");
+			goto fail;
+		}
+#endif
 		fw_type = FW_TYPE_FW;
 		if (failsafe_validate_image(fw->data, fw->size, fw_type))
 			goto fail;
@@ -691,6 +1029,13 @@ void last_error_handler(enum httpd_uri_handler_status status,
 
 void upgrade_register_handlers(struct httpd_instance *inst)
 {
+#ifdef CONFIG_CMD_UBI_INSTALL_GUARD
+	httpd_register_uri_handler(inst, "/hl202-oem", &hl202_oem_handler, NULL);
+	httpd_register_uri_handler(inst, "/hl202-oem-status", &hl202_oem_status_handler, NULL);
+	httpd_register_uri_handler(inst, "/hl202-boot-state", &hl202_boot_state_handler, NULL);
+	httpd_register_uri_handler(inst, "/hl202-boot-select", &hl202_boot_select_handler, NULL);
+	httpd_register_uri_handler(inst, "/hl202-oem-remove", &hl202_oem_remove_handler, NULL);
+#endif
 	httpd_register_uri_handler(inst, "/upload", &upload_handler, NULL);
 	httpd_register_uri_handler(inst, "/last-error", &last_error_handler,
 				   NULL);

@@ -60,6 +60,10 @@ obj-y += index.o
 FILE_index.o := .min/index.html$(WEBUI_FAILSAFE_ZSUF)
 FSPATH_index.o := index.html
 
+obj-$(CONFIG_CMD_UBI_INSTALL_GUARD) += hl202-oem.o
+FILE_hl202-oem.o := .min/hl202-oem.html$(WEBUI_FAILSAFE_ZSUF)
+FSPATH_hl202-oem.o := hl202-oem.html
+
 obj-y += initramfs.o
 FILE_initramfs.o := .min/initramfs.html$(WEBUI_FAILSAFE_ZSUF)
 FSPATH_initramfs.o := initramfs.html
