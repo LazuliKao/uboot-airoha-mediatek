@@ -37,6 +37,8 @@
 
 		<p data-i18n="index.initramfs">&#9654; UPLOAD BOOT IMAGE (RAM BOOT)</p>
 		<form id="form-initramfs" enctype="multipart/form-data" onsubmit="return false;">
+			<p><span data-i18n="index.decomp_limit">U-Boot decompression limit:</span> <strong data-bootm-limit>—</strong></p>
+			<p class="alert-text" data-i18n="index.decomp_warning">The decompressed kernel (including any embedded initramfs), not the uploaded file, must fit within this limit. Reserved memory can reduce usable space further; exceeding either limit prevents boot.</p>
 			<p><input type="file" id="file-initramfs" name="initramfs" /></p>
 			<p><input type="button" id="submit-initramfs" data-i18n-attr="value:index.initramfs_btn" value="[ Upload Image ]" onclick="brutalismUpload('initramfs')" /></p>
 		</form>
@@ -68,6 +70,8 @@
 				<p class="alert-confirm" data-i18n="uboot.confirm">&#9658;&nbsp;IF ALL INFORMATION ABOVE IS CORRECT, CLICK [<strong>PROCEED</strong>].</p>
 			</div>
 			<div id="warn-initramfs" class="type-warnings" style="display:none;">
+				<p><span data-i18n="index.decomp_limit">U-Boot decompression limit:</span> <strong data-bootm-limit>—</strong></p>
+				<p class="alert-text" data-i18n="index.decomp_warning">The decompressed kernel (including any embedded initramfs), not the uploaded file, must fit within this limit. Reserved memory can reduce usable space further; exceeding either limit prevents boot.</p>
 				<p class="alert-text" data-i18n="booting.ram_boot">&#9658;&nbsp;THIS WILL BOOT THE UPLOADED IMAGE DIRECTLY FROM <strong>RAM</strong> WITHOUT WRITING TO FLASH.</p>
 				<p class="alert-text" data-i18n="booting.volatile">&#9658;&nbsp;CHANGES WILL BE DISCARDED ON NEXT REBOOT.</p>
 				<p class="alert-confirm" data-i18n="booting.confirm">&#9658;&nbsp;IF ALL INFORMATION ABOVE IS CORRECT, CLICK [<strong>PROCEED</strong>].</p>

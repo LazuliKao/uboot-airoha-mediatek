@@ -53,6 +53,8 @@
 					<div class="i w">
 						<strong data-i18n="common.warnings">WARNINGS</strong>
 						<ul>
+							<li><span data-i18n="initramfs.decomp_limit">U-Boot decompression limit:</span> <strong data-bootm-limit>—</strong></li>
+							<li data-i18n="initramfs.decomp_warning">The decompressed kernel (including any embedded initramfs), not the uploaded file, must fit within this limit. Reserved memory can reduce usable space further; exceeding either limit prevents boot.</li>
 							<li data-i18n="initramfs.warn.1">if everything goes well, the device will boot the uploaded
 								image from RAM without writing to flash</li>
 							<li data-i18n="initramfs.warn.2">a raw image is executed at the loadaddr address, so it must

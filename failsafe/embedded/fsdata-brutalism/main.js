@@ -283,6 +283,12 @@
 			try {
 				var info = JSON.parse(x.responseText);
 				bootMode = (info && info.boot && info.boot.mode) || "unknown";
+				var limit = Number(info && info.bootm_decomp_limit);
+				if (isFinite(limit) && limit > 0) {
+					var labels = d.querySelectorAll("[data-bootm-limit]");
+					for (var i = 0; i < labels.length; i++)
+						labels[i].textContent = (limit / 1048576) + " MiB";
+				}
 			} catch (e) {
 				return;
 			}

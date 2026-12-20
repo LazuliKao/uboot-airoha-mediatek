@@ -2070,6 +2070,7 @@ function getSysInfo() {
                 return;
             }
             updateFipMaxSizeLabels();
+            updateBootmLimitLabels();
             if (sysinfoElement) renderSysInfo();
             /* A RAM (console recovery) session is warned about on every
              * page; see applyBootModeWarning(). */
@@ -2185,6 +2186,13 @@ function updateFipMaxSizeLabels() {
     if (!limit) return;
 
     for (const node of document.querySelectorAll("[data-fip-max-size]"))
+        node.textContent = bytesToHuman(limit);
+}
+
+function updateBootmLimitLabels() {
+    const limit = Number(APP_STATE.sysinfo?.bootm_decomp_limit);
+    if (!Number.isFinite(limit) || limit <= 0) return;
+    for (const node of document.querySelectorAll("[data-bootm-limit]"))
         node.textContent = bytesToHuman(limit);
 }
 

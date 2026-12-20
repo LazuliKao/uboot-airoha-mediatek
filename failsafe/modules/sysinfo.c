@@ -301,6 +301,8 @@ static int sysinfo_json_append_board(char *buf, int len, int left)
 	len = buf_appendf(buf, left, len,
 		"\"ram\":{\"size\":%llu},",
 		(unsigned long long)ram_size);
+	len = buf_appendf(buf, left, len, "\"bootm_decomp_limit\":%llu,",
+			  (unsigned long long)CONFIG_SYS_BOOTM_LEN);
 #ifdef FAILSAFE_SOC_NAME_ENABLED
 	len = buf_appendf(buf, left, len,
 		"\"soc\":\"%s\",",
